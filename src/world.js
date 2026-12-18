@@ -1,10 +1,13 @@
 'use strict';
 // Dependency-free perspective WebGL scene. Coordinates: X across the waterfront, Y height, Z along the quay.
 const World=(()=>{
-const canvas=document.getElementById('world');
-const gl=canvas.getContext('webgl',{antialias:true,alpha:false});
-const cpu=gl?null:canvas.getContext('2d',{alpha:false});
-let cpuMesh=[],cpuLast=0,painted=false;
+let canvas=document.getElementById('world');
+let gl=null,cpu=null,resizeWatcher=null,drag=null, firstGpuFrame=true;
+let prog,sky,mesh,dyn,sbuf,count=0,width=1,height=1,vp,basis;
+let cpuMesh=[],cpuLast=-Infinity,painted=false;
+const tryGPU=new URLSearchParams(location.search).get('graphics')==='webgl';
+const help=document.getElementById('render-warning');
+const boundCanvases=new WeakSet();
 const art={tile:null,sky:null,pixels:null,tileGL:null,skyGL:null};
 function asset(key){
  const im=new Image();im.onload=()=>{
@@ -14,7 +17,7 @@ function asset(key){
    const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(im,0,0);
    art.pixels=g.getImageData(0,0,c.width,c.height).data;
   }
-  if(gl&&prog){textureUpload(key,im);if(art.tile&&art.sky)canvas.dataset.textures='ready';}
+  if(gl&&prog){try{textureUpload(key,im);if(art.tile&&art.sky)canvas.dataset.textures='ready';}catch(e){fallback(e)}}
  };im.src=CapArt[key];
 }
 function textureUpload(key,im){
@@ -334,7 +337,7 @@ void main(){
  gl_FragColor=vec4(c+vec3(.21,.12,.04)*glow,1.);}
 `;
 function compile(v,f){
- const shaders=[];for(const [kind,src] of [[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const s=gl.createShader(kind);gl.shaderSource(s,kind===gl.FRAGMENT_SHADER&&!gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER,gl.HIGH_FLOAT).precision?src.replace('precision highp','precision mediump'):src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));shaders.push(s)}
+ const shaders=[];for(const [kind,src] of [[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const s=gl.createShader(kind);gl.shaderSource(s,kind===gl.FRAGMENT_SHADER&&!(gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER,gl.HIGH_FLOAT)?.precision)?src.replace('precision highp','precision mediump'):src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));shaders.push(s)}
  const p=gl.createProgram();for(const sh of shaders)gl.attachShader(p,sh);gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));const out={p};for(const k of ['vp','clock','eye','mood','heading','horizon','albedo','skyArt','artReady'])out[k]=gl.getUniformLocation(p,k);for(const k of ['p','n','c','m','v'])out[k]=gl.getAttribLocation(p,k);return out;
 }
 function aspect(){return width/height}
@@ -374,7 +377,7 @@ function drawMap(){
  for(const id in spots){const p=spots[id];g.fillStyle=id===target?'#fed186':'#b2c4ac';g.fillRect(a(p.x)-2,b(p.z)-2,4,4)}
  g.save();g.translate(a(x),b(z));g.rotate(face);g.fillStyle='#fff4dc';g.beginPath();g.moveTo(0,-6);g.lineTo(3.8,3.8);g.lineTo(-3.8,3.8);g.closePath();g.fill();g.restore();
 }
-function run(ms){
+function tick(ms){
  const t=ms*.001,dt=Math.min(.05,last?t-last:.016);last=t;
  const drive=movers.hero||(movers.hero={vx:0,vz:0,run:0,amount:0,phase:0,stride:1.29});
  if(!talk&&!isMenu()){
@@ -432,14 +435,21 @@ function run(ms){
    ship(-15.3,-26,true,t);
    promenade(t,dt);
   }
-  if(gl&&prog){gl.bindBuffer(gl.ARRAY_BUFFER,dyn);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(geo),gl.DYNAMIC_DRAW);draw(dyn,geo.length/10);}
+  if(gl&&prog){gl.bindBuffer(gl.ARRAY_BUFFER,dyn);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(geo),gl.DYNAMIC_DRAW);draw(dyn,geo.length/10);
+   if(firstGpuFrame){
+    const err=gl.getError();if(err!==gl.NO_ERROR)throw new Error('WebGL first frame: '+err);
+    const sample=new Uint8Array(4);gl.readPixels(width>>1,height>>1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,sample);
+    if(sample[0]+sample[1]+sample[2]<4)throw new Error('WebGL first frame returned black');
+    firstGpuFrame=false;canvas.dataset.frame='ready';
+   }
+  }
   else if(cpu&&t-cpuLast>1/25){drawSoftware(t);cpuLast=t;}
   const dest=target||cur||'mira',p=spots[dest],proj=screen([p.x,2.12,p.z]);
   if(proj&&!talk&&!isMenu()){
    name.hidden=false;name.style.left=clamp(proj[0],7,93)+'%';name.style.top=clamp(proj[1],12,77)+'%';const value=p.n+' · '+Math.round(proj[2])+' м';if(name.textContent!==value)name.textContent=value;
   }else name.hidden=true;
  }
- drawMap();requestAnimationFrame(run);
+ drawMap();
 }
 // Hardware-independent renderer: per-pixel Z test and perspective-correct
 // texture coordinates, rather than painter sorting intersecting triangles.
@@ -518,19 +528,61 @@ function drawSoftware(t){
    for(let j=1;j<pp.length-1;j++)raster(pp[0],pp[j],pp[j+1],mat,red,green,blue,d,t*1.19);
   }
  }
- paint(cpuMesh);paint(geo);g.putImageData(renderTarget,0,0);
+ paint(cpuMesh);paint(geo);g.putImageData(renderTarget,0,0);if(!canvas.dataset.frame)canvas.dataset.frame='ready';
  if(art.tile&&art.sky&&!painted){painted=true;canvas.dataset.textures='ready';}
 }
 function draw(buffer,n){gl.bindBuffer(gl.ARRAY_BUFFER,buffer);for(const [k,size,o] of [['p',3,0],['n',3,12],['c',3,24],['m',1,36]]){gl.enableVertexAttribArray(prog[k]);gl.vertexAttribPointer(prog[k],size,gl.FLOAT,false,40,o)}gl.drawArrays(gl.TRIANGLES,0,n);}
+function bindPointer(){
+ if(boundCanvases.has(canvas))return;boundCanvases.add(canvas);
+ canvas.addEventListener('pointerdown',e=>{if(talk||isMenu())return;drag=[e.clientX,e.clientY];canvas.setPointerCapture?.(e.pointerId)});
+ canvas.addEventListener('pointermove',e=>{if(!drag||talk||isMenu())return;yaw+=(e.clientX-drag[0])*.0054;pitch=clamp(pitch+(e.clientY-drag[1])*.0038,-.25,.62);drag=[e.clientX,e.clientY]});
+ for(const type of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,()=>{drag=null});
+}
+function watchSize(){
+ resizeWatcher?.disconnect();
+ if(typeof ResizeObserver==='function'){resizeWatcher=new ResizeObserver(reshape);resizeWatcher.observe(canvas)}
+ reshape();
+}
+function software(){
+ cpu=canvas.getContext('2d',{alpha:false});
+ if(!cpu)throw new Error('Canvas 2D context unavailable');
+ if(!cpuMesh.length){blocks.length=0;geo=[];build();cpuMesh=new Float32Array(geo);}
+ canvas.dataset.renderer='software-3d';watchSize();
+}
+function fallback(error){
+ console.warn('Capitan graphics switched to software:',error);
+ if(!gl&&cpu)return;
+ const old=canvas;canvas=old.cloneNode(false);delete canvas.dataset.frame;delete canvas.dataset.textures;old.replaceWith(canvas);
+ gl=null;prog=null;drag=null;cpuLast=-Infinity;painted=false;
+ software();bindPointer();
+ if(help){help.textContent='Включён совместимый режим 3D.';help.hidden=false;setTimeout(()=>{if(canvas.dataset.frame==='ready')help.hidden=true},2600);}
+}
+function fail(error){
+ console.error('Capitan scene:',error);
+ if(help){help.textContent='Не удалось отрисовать сцену. Перезагрузи страницу (F5). Сохранение не затронуто.';help.hidden=false;}
+}
+function run(ms){
+ try{tick(ms);}
+ catch(error){
+  if(gl){try{fallback(error)}catch(e){fail(e);return}}
+  else{fail(error);return}
+ }
+ requestAnimationFrame(run);
+}
 function init(state,fn,menu){
  sref=state;meeting=fn;isMenu=menu;
- if(gl){try{
-  prog=compile(vs,fs);sky=compile(skyVs,skyFs);textureUpload('tile');textureUpload('sky');geo=[];build();mesh=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,mesh);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(geo),gl.STATIC_DRAW);count=geo.length/10;
-  dyn=gl.createBuffer();sbuf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,sbuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,1,1,-1,-1,1,1,-1,1]),gl.STATIC_DRAW);
-  new ResizeObserver(reshape).observe(canvas);reshape();canvas.dataset.renderer='webgl';
- }catch(e){prog=null;canvas.dataset.renderer='error';gps.textContent='WebGL недоступен. Проверь аппаратное ускорение браузера.';console.error(e)}}
- else if(cpu){geo=[];build();cpuMesh=new Float32Array(geo);canvas.dataset.renderer='software-3d';new ResizeObserver(reshape).observe(canvas);reshape();}
- else gps.textContent='Браузер не смог открыть 3D-сцену.';
+ try{
+  if(tryGPU)gl=canvas.getContext('webgl',{antialias:true,alpha:false});
+  if(gl){
+   prog=compile(vs,fs);sky=compile(skyVs,skyFs);textureUpload('tile');textureUpload('sky');
+   geo=[];build();cpuMesh=new Float32Array(geo);mesh=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,mesh);gl.bufferData(gl.ARRAY_BUFFER,cpuMesh,gl.STATIC_DRAW);count=cpuMesh.length/10;
+   dyn=gl.createBuffer();sbuf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,sbuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,1,1,-1,-1,1,1,-1,1]),gl.STATIC_DRAW);
+   canvas.dataset.renderer='webgl';
+   canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();try{fallback('context lost')}catch(e){fail(e)}},{once:true});
+   watchSize();
+  }else software();
+ }catch(e){try{if(gl)fallback(e);else fail(e)}catch(f){fail(f)}}
+ window.addEventListener('resize',reshape);
  const alias={ц:'w',ф:'a',ы:'s',в:'d',у:'e',й:'q',к:'r'};
  window.addEventListener('keydown',e=>{if(e.target.closest?.('input,select,textarea')||e.ctrlKey||e.altKey||e.metaKey)return;
   const k=alias[e.key.toLowerCase()]||e.key.toLowerCase();
@@ -539,15 +591,15 @@ function init(state,fn,menu){
  });
  window.addEventListener('keyup',e=>keys.delete(alias[e.key.toLowerCase()]||e.key.toLowerCase()));
  window.addEventListener('blur',()=>{keys.clear();touch.clear()});
- let drag=null;
- canvas.addEventListener('pointerdown',e=>{if(talk||isMenu())return;drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)});
- canvas.addEventListener('pointermove',e=>{if(!drag||talk||isMenu())return;yaw+=(e.clientX-drag[0])*.0054;pitch=clamp(pitch+(e.clientY-drag[1])*.0038,-.25,.62);drag=[e.clientX,e.clientY]});
- for(const type of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,()=>{drag=null});
+ bindPointer();
  for(const el of document.querySelectorAll('[data-move]')){
   el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);touch.add(el.dataset.move)});
   for(const k of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(k,()=>touch.delete(el.dataset.move));
  }
- pos.addEventListener('click',interact);asset('tile');asset('sky');requestAnimationFrame(run);
+ pos.addEventListener('click',interact);asset('tile');asset('sky');
+ // Paint immediately even if an embedded tab initially throttles animation frames.
+ if(canvas.clientWidth&&canvas.clientHeight&&(gl||cpu))run(performance.now());
+ else requestAnimationFrame(run);
 }
 return {init,interact,afterTalk,route,spots};
 })();
