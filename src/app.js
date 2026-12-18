@@ -107,11 +107,12 @@ function showDialog(id,branch=0){
  list.push(btn('endTalk','Попрощаться','', 'quiet'));
  $('choices').innerHTML=list.join('');
  $('dialogue').hidden=false;document.body.classList.add('in-talk');
+ $('choices').querySelector('.primary')?.focus({preventScroll:true});
 }
 function openMenu(id,from=false){
  menu=true;dialogOrigin=from;tab=id;pendingDay=false;document.body.classList.add('in-menu');
  $('management').hidden=false;if(from)$('dialogue').hidden=true;
- render();$('panel').scrollTop=0;
+ render();$('panel').scrollTop=0;$('panel').focus({preventScroll:true});
 }
 function endTalk(){
  interlocutor=null;dialogOrigin=false;$('dialogue').hidden=true;document.body.classList.remove('in-talk');World.afterTalk();
@@ -122,7 +123,8 @@ function closeMenu(){
  else if(interlocutor)endTalk();
 }
 function render(){
- $('stats').innerHTML='<span class="pill cash">'+money(s.money)+'</span><span class="pill">День '+s.day+'</span><span class="pill level">Ур. '+s.level+' · '+s.xp+'/'+G.need(s)+' XP</span><span class="pill">📦 '+G.used(s)+'/'+G.cap(s)+'</span>';
+ const pill=(name,value,cls='')=>'<span class="pill '+cls+'"><small>'+name+'</small>'+value+'</span>';
+ $('stats').innerHTML=pill('Кошелёк',money(s.money),'cash')+pill('Порт','День '+s.day)+pill('Ур. '+s.level,s.xp+'/'+G.need(s)+' XP','level')+pill('Склад',G.used(s)+'/'+G.cap(s));
  $('harbor-status').textContent=G.cruise(s)?'ЛАЙНЕР У ПРИЧАЛА':'ЯСНО · '+((s.skills.reputation?2:3)-s.day%(s.skills.reputation?2:3))+' ДН. ДО ЛАЙНЕРА';
  const q=G.milestones.find(x=>!s.rewarded[x.id]);
  $('quest').innerHTML=q?'<b>ЦЕЛЬ · +'+q.gift+' М.</b><span>'+q.title+' · '+clamp(q.progress(s),0,q.limit)+'/'+q.limit+'</span>':'<b>ХОЗЯИН БУХТЫ</b><span>Все заведения открыты. Улучшай порт и расширяй поставки.</span>';
@@ -175,6 +177,9 @@ document.addEventListener('change',e=>{
  else b.textContent='Продать · '+money(G.saleTotal(s,id,q));
 });
 window.addEventListener('keydown',e=>{
+ if(interlocutor&&!menu&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&/^[1-4]$/.test(e.key)){
+  const choice=$('choices').querySelectorAll('button')[Number(e.key)-1];if(choice){e.preventDefault();choice.click();return}
+ }
  if(e.key==='Escape'){if(menu)closeMenu();else if(interlocutor)endTalk()}
  if(e.key==='Tab'&&!menu&&!interlocutor){e.preventDefault();openMenu('port')}
 });
