@@ -1,8 +1,8 @@
 (()=>{
 const G=Game,$=x=>document.getElementById(x), key='capitan-harbor-save-v1', fmt=n=>n.toLocaleString('ru-RU'), money=n=>fmt(n)+' м.', clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-let s,tm, tab='dock', vendor='mira',spot=null,pendingDay=false;
-const tabs={dock:'Рыбаки',market:'Рынок',business:'Бизнес',skills:'Навыки',journal:'Журнал'};
+let s,tm, tab='port', vendor='mira',spot=null,pendingDay=false, menu=false, interlocutor=null, dialogOrigin=false;
+const tabs={port:'Карта',business:'Бизнес',skills:'Навыки',journal:'Журнал'};
 try{const old=JSON.parse(localStorage.getItem(key));s=G.validate(old)?old:G.fresh()}catch{s=G.fresh()}
 function save(){try{localStorage.setItem(key,JSON.stringify(s));$('save-status').textContent='Прогресс сохранён в этом браузере'}catch{$('save-status').textContent='Сохранение недоступно в этом браузере'}}
 function toast(x){$('toast').hidden=false;$('toast').textContent=x;clearTimeout(tm);tm=setTimeout(()=>$('toast').hidden=true,3200)}
@@ -18,8 +18,8 @@ const qoptions=n=>[...new Set([1,3,4,5,8,12,n].filter(q=>q<=n))];
 function dock(){
  const m=G.merchants[vendor];
  const stock=s.offers.filter(o=>o.who===vendor&&o.n);
- let html=intro('ПРИЧАЛ',m.name,m.role+'. Купи дешевле, продай дороже. Цены и улов меняются каждый день.');
- html+='<div class="merchant">'+Object.entries(G.merchants).map(([id,m])=>btn('vendor',m.icon+' '+m.name,id,vendor===id?'primary':'')).join('')+'</div>';
+ let html=intro('ТОРГОВЛЯ',m.name,m.role+'. Цены и улов меняются каждый день.');
+ 
  if(!stock.length)html+=info('Сегодня у этого поставщика ничего не осталось. Попробуй другого или закрой день.');
  for(const o of stock){
   const it=G.items[o.id],p=G.buyPrice(s,o,1),tries=(s.skills.bargain?3:2)-o.attempts;
@@ -83,20 +83,65 @@ function journal(){
  '<ul class="log">'+s.log.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>'+
  '<h3 class="section">Как играть</h3>'+info('WASD или стрелки — движение, E — ближайшее место, Q / R — поворот камеры. На телефоне нажимай метки на карте. «Закрыть день» начисляет доход и обновляет рынок.');
 }
+function port(){
+ return intro('ПОРТОВЫЙ ЖУРНАЛ','Куда идти','Выбери метку. Дойди до человека и нажми E, чтобы поговорить.')+
+ '<div class="route">'+Object.entries(World.spots).map(([id,p])=>btn('route',esc(p.n)+' · '+esc(p.role),id)).join('')+'</div>'+
+ info('Рынок принимает товар только у закупщика. Торг и покупки доступны в разговоре с поставщиком.');
+}
+const lines={
+ mira:['Если пришёл за рыбой, тебе повезло. Утром подняли полные сети.','За большую партию уступлю. Только не называй цену, за которую сам бы не вышел в море.','С постоянными покупателями говорю после первых хороших сделок. Открой навык договоров, тогда поговорим о поставках.'],
+ lev:['Хочешь треску или что-нибудь, за чем пришлось уходить далеко от берега?','Большой заказ можно обсудить. Но я знаю, почём это заберёт Антон.','Если договоримся, смогу оставлять ящик трески каждое утро. Смотри условия в поставках.'],
+ aya:['На дне бухты попадаются вещи поинтереснее рыбы. Сегодня есть на что взглянуть.','Находки не повторяются по расписанию. Если вещь редкая, завтра её может уже не быть.','Могу оставлять для тебя перламутр. За золотые жемчужины постоянных поставок не обещаю.'],
+ market:['Рыбу принимаю на вес, редкости поштучно. Чем больше одного товара приносят, тем ниже ставлю цену.','В день лайнера гостиницы и бары берут больше. Вот тогда и есть смысл вынести хороший улов на рынок.'],
+ boats:['Видишь лодки у причала? Можно выкупить прокат. Когда лайнер привозит пассажиров, свободных лодок почти не остаётся.'],
+ bar:['Пока я наливаю местным. Купишь бар, будем работать и на туристов.'],
+ shop:['Туристы любят увозить из бухты что-нибудь на память. Хочешь выкупить лавку?'],
+ hotel:['Отель стоит на лучшем месте в бухте. Как только пришвартуется лайнер, на стойке сразу выстроится очередь.']
+};
+function showDialog(id,branch=0){
+ interlocutor=id;const p=World.spots[id];
+ $('dialog-name').textContent=p.n;
+ $('dialog-role').textContent=p.role+' / БУХТА МАЯКА';
+ $('subtitle').textContent=lines[id][branch]||lines[id][0];
+ let list=p.kind==='trade'?[btn('talkTrade','Посмотреть товар и поторговаться',id,'primary'),btn('talkLine','Обсудить цену','1'),G.skills.contracts&&s.skills.contracts?btn('talkContracts','Предложить регулярные поставки',id):btn('talkLine','Спросить о поставках','2')]:p.kind==='market'?[btn('talkSell','Показать свой товар',id,'primary'),btn('talkLine','Когда лучше продавать?','1')]:[btn('talkBusiness','Узнать условия покупки',id,'primary')];
+ list.push(btn('endTalk','Попрощаться','', 'quiet'));
+ $('choices').innerHTML=list.join('');
+ $('dialogue').hidden=false;document.body.classList.add('in-talk');
+}
+function openMenu(id,from=false){
+ menu=true;dialogOrigin=from;tab=id;pendingDay=false;document.body.classList.add('in-menu');
+ $('management').hidden=false;if(from)$('dialogue').hidden=true;
+ render();$('panel').scrollTop=0;
+}
+function endTalk(){
+ interlocutor=null;dialogOrigin=false;$('dialogue').hidden=true;document.body.classList.remove('in-talk');World.afterTalk();
+}
+function closeMenu(){
+ menu=false;document.body.classList.remove('in-menu');$('management').hidden=true;
+ if(dialogOrigin&&interlocutor){dialogOrigin=false;showDialog(interlocutor)}
+ else if(interlocutor)endTalk();
+}
 function render(){
  $('stats').innerHTML='<span class="pill cash">'+money(s.money)+'</span><span class="pill">День '+s.day+'</span><span class="pill level">Ур. '+s.level+' · '+s.xp+'/'+G.need(s)+' XP</span><span class="pill">📦 '+G.used(s)+'/'+G.cap(s)+'</span>';
- $('harbor-status').textContent=G.cruise(s)?'Лайнер в порту · повышенный спрос':'День '+s.day+' · до лайнера '+((s.skills.reputation?2:3)-s.day%(s.skills.reputation?2:3))+' дн.';
+ $('harbor-status').textContent=G.cruise(s)?'ЛАЙНЕР У ПРИЧАЛА':'ЯСНО · '+((s.skills.reputation?2:3)-s.day%(s.skills.reputation?2:3))+' ДН. ДО ЛАЙНЕРА';
  const q=G.milestones.find(x=>!s.rewarded[x.id]);
  $('quest').innerHTML=q?'<b>ЦЕЛЬ · +'+q.gift+' М.</b><span>'+q.title+' · '+clamp(q.progress(s),0,q.limit)+'/'+q.limit+'</span>':'<b>ХОЗЯИН БУХТЫ</b><span>Все заведения открыты. Улучшай порт и расширяй поставки.</span>';
- $('nav').innerHTML=Object.entries(tabs).map(([id,title])=>'<button type="button" data-action="tab" data-id="'+id+'"'+(id===tab?' aria-current="page"':'')+'>'+title+(id==='skills'&&s.sp?' · '+s.sp:'')+'</button>').join('');
- $('panel').innerHTML=({dock,market,business,skills,journal})[tab]();
+ $('nav').innerHTML=Object.entries(tab==='dock'?{dock:'Поставщик',...tabs}:tab==='market'?{market:'Рынок',...tabs}:tabs).map(([id,title])=>'<button type="button" data-action="tab" data-id="'+id+'"'+(id===tab?' aria-current="page"':'')+'>'+title+(id==='skills'&&s.sp?' · '+s.sp:'')+'</button>').join('');
+ $('panel').innerHTML='<div class="menu-wallet">'+money(s.money)+' в кошельке · склад '+G.used(s)+'/'+G.cap(s)+'</div>'+({port,dock,market,business,skills,journal})[tab]();
  if(tab==='business'&&spot) $('panel').querySelector('[data-id="'+spot+'"]')?.closest('article')?.scrollIntoView({block:'nearest'});
 }
 function closeDay(){pendingDay=false;return G.advance(s)}
 function action(a,id,el){
  if(a!=='day')pendingDay=false;
- if(a==='tab'){tab=id;spot=null;render();$('panel').scrollTop=0;return;}
- if(a==='vendor'){World.travel(id);return;}
+ if(a==='tab'){spot=null;openMenu(id,!!interlocutor);return;}
+ if(a==='closeMenu'){closeMenu();return;}
+ if(a==='route'){if(World.route(id)){closeMenu();if(interlocutor)endTalk()}return;}
+ if(a==='endTalk'){endTalk();return;}
+ if(a==='talkLine'&&interlocutor){showDialog(interlocutor,Number(id));return;}
+ if(a==='talkTrade'){vendor=id;openMenu('dock',true);return;}
+ if(a==='talkSell'){openMenu('market',true);return;}
+ if(a==='talkBusiness'){spot=id;openMenu('business',true);return;}
+ if(a==='talkContracts'){openMenu('skills',true);return;}
  const q=type=>Number($('panel').querySelector('[data-qty="'+type+'"][data-id="'+id+'"]')?.value||1);
  let r;
  if(a==='buy')r=G.buy(s,id,q('buy'));
@@ -129,11 +174,10 @@ document.addEventListener('change',e=>{
  if(type==='buy'){const o=G.offer(s,id),price=G.buyPrice(s,o,q)*q;b.textContent='Купить · '+money(price);b.disabled=s.money<price}
  else b.textContent='Продать · '+money(G.saleTotal(s,id,q));
 });
-World.init(()=>s,id=>{
- spot=null;if(G.merchants[id]){tab='dock';vendor=id}
- else if(id==='market')tab='market';else{tab='business';spot=id}
- render();
- if(matchMedia('(max-width: 690px)').matches)document.getElementById('nav').scrollIntoView({block:'nearest'});
+window.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){if(menu)closeMenu();else if(interlocutor)endTalk()}
+ if(e.key==='Tab'&&!menu&&!interlocutor){e.preventDefault();openMenu('port')}
 });
+World.init(()=>s,id=>showDialog(id),()=>menu);
 save();render();
 })();
